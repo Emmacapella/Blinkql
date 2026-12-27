@@ -19,6 +19,8 @@ export type QueryTab = {
    * Kept with the tab so a reload doesn't forget where the query came from.
    */
   shared?: string;
+  /** Plain text to read before the query in the notebook, or on its own when the SQL is blank. */
+  text?: string;
 };
 
 export type Tabs = {
@@ -26,6 +28,9 @@ export type Tabs = {
   activeId: string;
   /** The tables the workbooks opened were written for, to match a new file to them. */
   workbookTables?: WorkbookTable[];
+  /** The notebook's title and introduction. */
+  title?: string;
+  intro?: string;
 };
 
 const KEY = "blinkql-tabs";
@@ -96,7 +101,7 @@ function read(value: string | null): { state: Tabs; savedAt: number } | undefine
   if (!Array.isArray(tabs) || !tabs.every(isTab) || !tabs[0]) return;
   const activeId = stored?.activeId;
   const savedAt = stored?.savedAt;
-  const workbookTables = stored?.workbookTables;
+  const { workbookTables, title, intro } = stored ?? {};
   return {
     state: {
       tabs,
@@ -106,6 +111,8 @@ function read(value: string | null): { state: Tabs; savedAt: number } | undefine
           : tabs[0].id,
       ...(Array.isArray(workbookTables) &&
         workbookTables.every(isWorkbookTable) && { workbookTables }),
+      ...(typeof title === "string" && { title }),
+      ...(typeof intro === "string" && { intro }),
     },
     savedAt: typeof savedAt === "number" && Number.isFinite(savedAt) ? savedAt : 0,
   };
@@ -355,22 +362,29 @@ export function addTab(sql = ""): void {
   set({ tabs: [...state.tabs, tab], activeId: tab.id });
 }
 
-/** Adds `added` after the other tabs and switches to the first of them. */
+/** Adds `added` after the other tabs, or in place of a lone empty one, and selects the first. */
 export function addTabs(added: readonly Omit<QueryTab, "id">[]): void {
   const tabs = added.map((tab) => ({ ...tab, id: crypto.randomUUID() }));
-  if (tabs[0]) set({ tabs: [...state.tabs, ...tabs], activeId: tabs[0].id });
+  const [only, ...others] = state.tabs;
+  const isEmpty = others.length === 0 && !only?.sql.trim() && !only?.text?.trim();
+  if (tabs[0]) set({ tabs: [...(isEmpty ? [] : state.tabs), ...tabs], activeId: tabs[0].id });
 }
 
 export function setWorkbookTables(workbookTables: WorkbookTable[]): void {
   set({ workbookTables });
 }
 
+export function setNotebook(change: Pick<Tabs, "title" | "intro">): void {
+  set(change);
+}
+
 /** Those of `tables` whose names appear in the SQL of `tabs`. */
-export function mentionedTables(
-  tables: readonly WorkbookTable[],
-  tabs: readonly QueryTab[],
-): WorkbookTable[] {
-  const sql = tabs.map((tab) => tab.sql.toLowerCase()).join("\n");
+export function mentionedTables<T extends { name: string }>(
+  tables: readonly T[],
+  tabs: readonly { sql: string }[],
+): T[] {
+  // A quoted name doubles the quotes in it.
+  const sql = tabs.map((tab) => tab.sql.toLowerCase().replaceAll('""', '"')).join("\n");
   const words = new Set(sql.match(/\w+/g));
   return tables.filter(({ name }) =>
     /\W/.test(name) ? sql.includes(name.toLowerCase()) : words.has(name.toLowerCase()),
@@ -420,6 +434,17 @@ export function moveTab(offset: number): void {
   const { tabs } = state;
   const index = tabs.findIndex(({ id }) => id === state.activeId);
   selectTab(tabs[(index + offset + tabs.length) % tabs.length]?.id ?? "");
+}
+
+/** Moves a tab `offset` places among the others, as far as the first or last place. */
+export function shiftTab(id: string, offset: number): void {
+  const index = state.tabs.findIndex((tab) => tab.id === id);
+  const tab = state.tabs[index];
+  const target = Math.min(Math.max(index + offset, 0), state.tabs.length - 1);
+  if (!tab || target === index) return;
+  const tabs = state.tabs.filter((other) => other !== tab);
+  tabs.splice(target, 0, tab);
+  set({ tabs });
 }
 
 /** Renames a tab; a blank name is ignored. */

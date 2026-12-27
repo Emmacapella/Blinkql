@@ -4,7 +4,7 @@
 import { query } from "@/engine/engine";
 import { type CompleteQuery, completeQuery } from "@/features/editor/earlier-queries";
 import { substituteParams } from "@/features/editor/params";
-import { activeTab, getTabs, updateTab } from "@/features/editor/tabs";
+import { activeTab, getTabs, type QueryTab, updateTab } from "@/features/editor/tabs";
 import { readsOnlyLoadedTables } from "./loaded-tables-only";
 
 /** Records the query a share link opened in the active tab, until it has been agreed to run. */
@@ -35,25 +35,57 @@ export function runUnlessDeclined(
 ): void {
   // Checked with the values filled in, since a workbook's author chose those too.
   const complete = completeQuery(sql, params);
-  const parts = [sql, ...complete.earlier.map((tab) => tab.sql)];
-  if (!sql.trim() || !parts.some((part) => sharedTabs(part).length > 0)) {
+  const parts = [{ sql, params }, ...complete.earlier];
+  if (!parts.some(isShared)) {
     run(complete);
     return;
   }
-  void agreedToRun(complete, [{ sql, params }, ...complete.earlier]).then((agreed) => {
-    if (agreed) run(complete);
+  void readsOnlyTables(complete).then((harmless) => {
+    if (harmless || agreedToRun(parts)) run(complete);
   });
+}
+
+/**
+ * The complete queries of `tabs`, to run as a notebook, or null if the user declined one or
+ * `signal` was aborted. Each that someone else shared is checked, and asked about, as runUnlessDeclined() does, before any
+ * has run.
+ */
+export async function completeUnlessDeclined(
+  tabs: readonly QueryTab[],
+  signal: AbortSignal,
+): Promise<CompleteQuery[] | null> {
+  // All completed, and their shared parts found, before the first check: a tab edited or closed
+  // while the checks run no longer shows that its query was shared.
+  const queries = tabs.map((tab) => {
+    const complete = completeQuery(tab.sql, tab.params, tab.id);
+    const parts = [tab, ...complete.earlier];
+    return { complete, parts, shared: parts.filter(isShared) };
+  });
+  const agreed = new Set<Part>();
+  for (const { complete, parts, shared } of queries) {
+    if (shared.every((part) => agreed.has(part)) || (await readsOnlyTables(complete))) continue;
+    if (signal.aborted || !agreedToRun(parts)) return null;
+    for (const part of parts) agreed.add(part);
+  }
+  return queries.map(({ complete }) => complete);
 }
 
 type Part = { sql: string; params: Record<string, string> };
 
-/** Whether `complete`, which is made of `parts`, may run. */
-async function agreedToRun(complete: CompleteQuery, parts: readonly Part[]): Promise<boolean> {
+function isShared({ sql }: Part): boolean {
+  return sql.trim() !== "" && sharedTabs(sql).length > 0;
+}
+
+async function readsOnlyTables(complete: CompleteQuery): Promise<boolean> {
   const table = await query(
     `SELECT json_serialize_sql('${complete.sql.replaceAll("'", "''")}') AS sql`,
   ).catch(() => null);
   const serialized = table?.getChild("sql")?.get(0);
-  if (typeof serialized === "string" && readsOnlyLoadedTables(serialized)) return true;
+  return typeof serialized === "string" && readsOnlyLoadedTables(serialized);
+}
+
+/** Asks whether a query made of `parts` may run. */
+function agreedToRun(parts: readonly Part[]): boolean {
   const agreed = window.confirm(
     "This query came from a share link or a workbook. It reads files or web addresses, or changes settings, so it could send data from your tables to another website. Run it anyway?",
   );

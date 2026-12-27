@@ -14,9 +14,11 @@ import {
   resetTabs,
   saveNow,
   selectTab,
+  setNotebook,
   setTabParam,
   setTabSql,
   setWorkbookTables,
+  shiftTab,
   subscribeToTabs,
 } from "./tabs";
 
@@ -89,16 +91,21 @@ describe("query tabs", () => {
     expect(activeTab()).toMatchObject({ sql: "SELECT $a", params: { a: "1" } });
   });
 
-  it("keeps the opened workbooks' tables across a reload, unless they're damaged", async () => {
+  it("keeps the notebook's title and the workbooks' tables across a reload, unless damaged", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const tables = [{ name: "sales", columns: { region: "VARCHAR" } }];
     setWorkbookTables(tables);
+    setNotebook({ title: "November", intro: "What changed." });
     addTab();
     await vi.advanceTimersByTimeAsync(300);
     const stored = JSON.parse(localStorage.getItem(currentKey()) ?? "");
     expect(stored.workbookTables).toEqual(tables);
     await loadTabs();
-    expect(getTabs().workbookTables).toEqual(tables);
+    expect(getTabs()).toMatchObject({
+      workbookTables: tables,
+      title: "November",
+      intro: "What changed.",
+    });
 
     localStorage.setItem(currentKey(), JSON.stringify({ ...stored, workbookTables: [{}] }));
     await loadTabs();
@@ -337,6 +344,21 @@ describe("query tabs", () => {
     expect(getSaveWarning()).toBeNull();
     expect(localStorage.getItem(currentKey())).toContain("SELECT 42");
     expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("moves a tab among the others, as far as either end", () => {
+    addTab();
+    addTab();
+    const names = () => getTabs().tabs.map(({ name }) => name);
+    const id = activeTab().id;
+    shiftTab(id, -1);
+    expect(names()).toEqual(["Query 1", "Query 3", "Query 2"]);
+    shiftTab(id, -5);
+    expect(names()).toEqual(["Query 3", "Query 1", "Query 2"]);
+    expect(activeTab().id).toBe(id);
+    const before = getTabs();
+    shiftTab(id, -1);
+    expect(getTabs()).toBe(before);
   });
 
   function edit(sql: string): void {
