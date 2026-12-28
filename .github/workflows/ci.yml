@@ -1,11 +1,13 @@
 # Checks pull requests, pushes to main, and manually selected release commits.
 #
+#   plan            which jobs may be skipped
 #   checks          typecheck, Biome, unit tests and coverage, production build
 #   e2e (browser)   Playwright on Chromium, Firefox and WebKit, in four shards each
 #   size            initial JavaScript of each page against its budget (.size-limit.ts)
 #   lighthouse      LCP and CLS of / and /app/ (lighthouserc.json)
 #   bench-smoke     a short benchmark run against generous ceilings
 #                   (bench/smoke-thresholds.json)
+#   ci-ok           passes only if every other job did (scripts/ci-ok.ts)
 #
 # A pull request that touches only files that can't affect the app, such as the
 # README, runs just the licence check and Biome: every job starts, reads the diff
@@ -13,8 +15,9 @@
 # never skipped, because GitHub counts a skipped required check as passed. Pushes
 # to main always run everything, since production deploys depend on them.
 #
-# The job names, except those of e2e shards 2 to 4, are the required status checks
-# in the `main` ruleset, so renaming a job means updating the ruleset too.
+# The job names, except plan, ci-ok and those of e2e shards 2 to 4, are the required
+# status checks in the `main` ruleset, so renaming a job means updating the
+# ruleset too.
 # Production deploys wait for this workflow to pass on main (see deploy.yml).
 
 name: CI
@@ -44,6 +47,20 @@ env:
   LEFTHOOK: 0
 
 jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      # The jobs that ci-ok lets be skipped, separated by spaces.
+      skip: ${{ !inputs.compare_baseline && 'bench-comparison' || '' }}
+    steps:
+      - name: List the jobs that may be skipped
+        env:
+          SKIP: ${{ !inputs.compare_baseline && 'bench-comparison' || '' }}
+        run: |
+          echo "May be skipped: ${SKIP:-none}"
+
   checks:
     name: checks
     runs-on: ubuntu-latest
@@ -482,3 +499,25 @@ jobs:
           path: results/
           if-no-files-found: error
           retention-days: 14
+
+  # Runs even when another job failed or was cancelled, because a skipped ci-ok
+  # would count as passed.
+  ci-ok:
+    name: ci-ok
+    needs: [plan, checks, e2e, size, lighthouse, bench-smoke, bench-comparison]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Require every job to have passed or been skipped as planned
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/ci-ok.ts
