@@ -11,7 +11,12 @@ function code(sql: string): string {
   let i = 0;
   while (i < sql.length) {
     const rest = sql.slice(i);
+    // In an E'…' string a backslash escapes the next character, so \' doesn't close it.
+    // The E must not be the end of a longer name, as in params.ts.
+    const escapeString =
+      sql[i] === "'" && /[eE]/.test(sql[i - 1] ?? "") && !/[A-Za-z0-9_$]/.test(sql[i - 2] ?? "");
     const skipped =
+      (escapeString ? /^'(?:\\.|[^'\\]|'')*'?/s.exec(rest) : null) ??
       /^'(?:[^']|'')*'?/.exec(rest) ??
       /^"(?:[^"]|"")*"?/.exec(rest) ??
       /^--[^\n]*/.exec(rest) ??
